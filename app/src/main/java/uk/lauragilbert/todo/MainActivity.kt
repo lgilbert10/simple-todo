@@ -163,32 +163,32 @@ fun TodoScreen(vm: TodoViewModel = viewModel()) {
     var input by rememberSaveable { mutableStateOf("") }
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
-    var later by rememberSaveable { mutableStateOf(false) }
-    val shown = items.filter { it.later == later && it.visibleOn(stats.day) }
+    var tab by rememberSaveable { mutableStateOf(Tab.TODAY) }
+    val shown = items.filter { it.tab == tab && it.visibleOn(stats.day) }
     val listState = rememberLazyListState()
     val haptic = LocalHapticFeedback.current
     val reorderState = rememberReorderableLazyListState(listState) { from, to ->
         vm.move(from.key as Long, to.key as Long)
         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
     }
-    val tabBounds = remember { mutableStateMapOf<Boolean, Rect>() }
+    val tabBounds = remember { mutableStateMapOf<Tab, Rect>() }
     var dragColor by remember { mutableStateOf<Color?>(null) }
-    var dropTarget by remember { mutableStateOf<Boolean?>(null) }
+    var dropTarget by remember { mutableStateOf<Tab?>(null) }
     val dropSlop = with(LocalDensity.current) { 24.dp.toPx() }
     LaunchedEffect(dropTarget) { if (dropTarget != null) haptic.performHapticFeedback(HapticFeedbackType.LongPress) }
 
-    fun targetAt(pos: Offset): Boolean? {
+    fun targetAt(pos: Offset): Tab? {
         val bottom = tabBounds.values.maxOfOrNull { it.bottom } ?: return null
         if (pos.y > bottom + dropSlop) return null
         val nearest = tabBounds.minByOrNull { abs(it.value.center.x - pos.x) }?.key
-        return nearest?.takeIf { it != later }
+        return nearest?.takeIf { it != tab }
     }
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
 
     fun add(text: String) {
-        vm.add(text, later)
-        scope.launch { listState.animateScrollToItem(maxOf(0, vm.items.value.count { it.later == later && it.visibleOn(stats.day) } - 1)) }
+        vm.add(text, tab)
+        scope.launch { listState.animateScrollToItem(maxOf(0, vm.items.value.count { it.tab == tab && it.visibleOn(stats.day) } - 1)) }
     }
 
     val speech = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -253,17 +253,17 @@ fun TodoScreen(vm: TodoViewModel = viewModel()) {
                 Modifier.padding(start = 16.dp, bottom = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                listOf(false to "Today", true to "Later").forEach { (isLater, label) ->
+                Tab.entries.forEach { t ->
                     TabPill(
-                        label = label,
-                        count = items.count { it.later == isLater && it.visibleOn(stats.day) },
-                        selected = later == isLater,
-                        dropColor = dragColor?.takeIf { isLater != later },
-                        hovered = dropTarget == isLater,
-                        modifier = Modifier.onGloballyPositioned { tabBounds[isLater] = it.boundsInWindow() },
+                        label = t.label,
+                        count = items.count { it.tab == t && it.visibleOn(stats.day) },
+                        selected = tab == t,
+                        dropColor = dragColor?.takeIf { t != tab },
+                        hovered = dropTarget == t,
+                        modifier = Modifier.onGloballyPositioned { tabBounds[t] = it.boundsInWindow() },
                     ) {
-                        if (later != isLater) {
-                            later = isLater
+                        if (tab != t) {
+                            tab = t
                             scope.launch { listState.scrollToItem(0) }
                         }
                     }
@@ -272,7 +272,11 @@ fun TodoScreen(vm: TodoViewModel = viewModel()) {
             if (shown.isEmpty()) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Text(
-                        if (later) "Nothing saved for later" else "Type or tap the mic to add something",
+                        when (tab) {
+                            Tab.TODAY -> "Type or tap the mic to add something"
+                            Tab.DAILY -> if (items.any { it.tab == Tab.DAILY }) "All done for today" else "Nothing repeating yet"
+                            Tab.LATER -> "Nothing saved for later"
+                        },
                         style = MaterialTheme.typography.bodyLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
                     )
@@ -297,18 +301,18 @@ fun TodoScreen(vm: TodoViewModel = viewModel()) {
                                 dragColor = null
                                 dropTarget = null
                                 if (target != null) {
-                                    vm.switchTab(todo)
+                                    vm.moveToTab(todo, target)
                                     scope.launch {
                                         snackbar.currentSnackbarData?.dismiss()
                                         snackbar.showSnackbar(
-                                            if (target) "Moved to Later" else "Moved to Today",
+                                            "Moved to ${target.label}",
                                             duration = SnackbarDuration.Short,
                                         )
                                     }
                                 }
                             },
                             onEdit = { vm.edit(todo, it) },
-                            onToggleRepeat = { vm.toggleRepeat(todo) },
+                            onToggleRepeat = { vm.moveToTab(todo, if (todo.repeat) Tab.TODAY else Tab.DAILY) },
                             onDelete = {
                                 val (done, index) = vm.remove(todo.id) ?: return@TodoRow
                                 scope.launch {

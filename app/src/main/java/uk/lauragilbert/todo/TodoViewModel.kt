@@ -14,6 +14,8 @@ import org.json.JSONObject
 import java.io.File
 import java.time.LocalDate
 
+enum class Tab(val label: String) { TODAY("Today"), DAILY("Daily"), LATER("Later") }
+
 data class Todo(
     val id: Long,
     val text: String,
@@ -23,6 +25,11 @@ data class Todo(
     val hiddenUntil: String = "",
 ) {
     fun visibleOn(date: String) = hiddenUntil <= date
+    val tab get() = when {
+        repeat -> Tab.DAILY
+        later -> Tab.LATER
+        else -> Tab.TODAY
+    }
 }
 
 data class Stats(val total: Int = 0, val day: String = "", val today: Int = 0) {
@@ -40,12 +47,12 @@ class TodoViewModel(app: Application) : AndroidViewModel(app) {
 
     fun refreshDay() = _stats.update { it.forToday(today()) }
 
-    fun add(text: String, later: Boolean) {
+    fun add(text: String, tab: Tab) {
         val clean = text.trim().replaceFirstChar { it.uppercase() }
         if (clean.isEmpty()) return
         mutate { list ->
             val id = (list.maxOfOrNull { it.id } ?: 0L) + 1
-            list + Todo(id, clean, pickColor(list), later)
+            list + Todo(id, clean, pickColor(list), tab == Tab.LATER, tab == Tab.DAILY)
         }
     }
 
@@ -55,14 +62,6 @@ class TodoViewModel(app: Application) : AndroidViewModel(app) {
         mutate { list -> list.map { if (it.id == todo.id) it.copy(text = clean) else it } }
     }
 
-    fun toggleRepeat(todo: Todo) {
-        mutate { list ->
-            val current = list.find { it.id == todo.id } ?: return@mutate list
-            val updated = current.copy(repeat = !current.repeat)
-            if (updated.repeat) list.filter { it.id != todo.id } + updated
-            else list.map { if (it.id == todo.id) updated else it }
-        }
-    }
 
     fun move(fromId: Long, toId: Long) {
         mutate { list ->
@@ -73,10 +72,11 @@ class TodoViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun switchTab(todo: Todo) {
+    fun moveToTab(todo: Todo, tab: Tab) {
         mutate { list ->
             val current = list.find { it.id == todo.id } ?: return@mutate list
-            listOf(current.copy(later = !current.later)) + (list - current)
+            if (current.tab == tab) return@mutate list
+            listOf(current.copy(later = tab == Tab.LATER, repeat = tab == Tab.DAILY)) + (list - current)
         }
     }
 
@@ -85,7 +85,7 @@ class TodoViewModel(app: Application) : AndroidViewModel(app) {
         val todo = _items.value.getOrNull(index) ?: return null
         val tomorrow = LocalDate.now().plusDays(1).toString()
         mutate { list ->
-            if (todo.repeat) list.filter { it.id != id } + todo.copy(later = false, hiddenUntil = tomorrow)
+            if (todo.repeat) list.map { if (it.id == id) it.copy(hiddenUntil = tomorrow) else it }
             else list.filter { it.id != id }
         }
         changeStats(+1)
