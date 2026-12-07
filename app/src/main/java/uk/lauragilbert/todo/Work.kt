@@ -36,6 +36,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -156,6 +157,11 @@ fun WorkRow(item: WorkItem, modifier: Modifier = Modifier, onDone: () -> Unit) {
 @Composable
 fun LinkPane(error: String, busy: Boolean, onLink: (String) -> Unit) {
     var password by remember { mutableStateOf("") }
+    val focusManager = LocalFocusManager.current
+    fun submit() {
+        focusManager.clearFocus()
+        if (password.isNotBlank()) onLink(password)
+    }
     Column(
         Modifier.fillMaxSize().padding(32.dp),
         verticalArrangement = Arrangement.Center,
@@ -181,11 +187,11 @@ fun LinkPane(error: String, busy: Boolean, onLink: (String) -> Unit) {
                 unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
             ),
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
-            keyboardActions = KeyboardActions(onDone = { if (password.isNotBlank()) onLink(password) }),
+            keyboardActions = KeyboardActions(onDone = { submit() }),
             modifier = Modifier.fillMaxWidth(),
         )
         Spacer(Modifier.size(12.dp))
-        Button(onClick = { onLink(password) }, enabled = password.isNotBlank() && !busy) {
+        Button(onClick = { submit() }, enabled = password.isNotBlank() && !busy) {
             Text(if (busy) "Linking…" else "Link")
         }
         if (error.isNotBlank()) {
