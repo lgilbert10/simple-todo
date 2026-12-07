@@ -1,9 +1,11 @@
 package uk.lauragilbert.todo
 
 import android.app.Application
+import android.content.Context
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -14,7 +16,7 @@ import org.json.JSONObject
 import java.io.File
 import java.time.LocalDate
 
-enum class Tab(val label: String) { TODAY("Today"), DAILY("Daily"), LATER("Later") }
+enum class Tab(val label: String) { TODAY("Today"), DAILY("Daily"), LATER("Later"), WORK("Work") }
 
 data class Todo(
     val id: Long,
@@ -46,6 +48,95 @@ class TodoViewModel(app: Application) : AndroidViewModel(app) {
     val stats: StateFlow<Stats> = _stats.asStateFlow()
 
     fun refreshDay() = _stats.update { it.forToday(today()) }
+
+    private val prefs = app.getSharedPreferences("ea", Context.MODE_PRIVATE)
+    private val workFile = File(app.filesDir, "work.json")
+    private val _work = MutableStateFlow(runCatching { WorkItem.list(workFile.readText()) }.getOrDefault(emptyList()))
+    val work: StateFlow<List<WorkItem>> = _work.asStateFlow()
+    private val _linked = MutableStateFlow(prefs.getString("token", null) != null)
+    val linked: StateFlow<Boolean> = _linked.asStateFlow()
+    private val _workError = MutableStateFlow("")
+    val workError: StateFlow<String> = _workError.asStateFlow()
+    private val _linking = MutableStateFlow(false)
+    val linking: StateFlow<Boolean> = _linking.asStateFlow()
+    private val token get() = prefs.getString("token", null)
+
+    fun link(password: String) {
+        if (!Ea.configured) { _workError.value = "This build doesn't know where your EA is"; return }
+        _linking.value = true
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val t = JSONObject(Ea.call("POST", "/api/work/link", null, JSONObject().put("password", password))).getString("token")
+                prefs.edit().putString("token", t).apply()
+                _workError.value = ""
+                _linked.value = true
+                loadWork()
+            } catch (e: EaUnauthorized) {
+                _workError.value = "Wrong password"
+            } catch (e: Exception) {
+                _workError.value = "Couldn't reach your EA"
+            }
+            _linking.value = false
+        }
+    }
+
+    fun refreshWork() {
+        if (token == null) return
+        viewModelScope.launch(Dispatchers.IO) { loadWork() }
+    }
+
+    private fun loadWork() = ea {
+        val json = Ea.call("GET", "/api/work/items", token)
+        _work.value = WorkItem.list(json)
+        _workError.value = ""
+        val tmp = File(workFile.parentFile, "work.json.tmp")
+        tmp.writeText(json)
+        tmp.renameTo(workFile)
+    }
+
+    fun doneWork(item: WorkItem): Int {
+        val index = _work.value.indexOf(item)
+        _work.update { it - item }
+        changeStats(+1)
+        setWork(item, "done")
+        return index
+    }
+
+    fun undoWork(item: WorkItem, index: Int) {
+        if (item in _work.value) return
+        changeStats(-1)
+        _work.update { it.toMutableList().apply { add(index.coerceIn(0, size), item) } }
+        setWork(item, "open")
+    }
+
+    private fun setWork(item: WorkItem, status: String) {
+        val (cid, aid) = item.key.split(":", limit = 2)
+        viewModelScope.launch(Dispatchers.IO) {
+            ea { Ea.call("POST", "/api/work/items/$cid/$aid", token, JSONObject().put("status", status)) }
+            loadWork()
+        }
+    }
+
+    fun sendNote(text: String, sent: (Boolean) -> Unit) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val ok = ea { Ea.call("POST", "/api/work/note", token, JSONObject().put("text", text.trim())) }
+            launch(Dispatchers.Main) { sent(ok) }
+            if (ok) repeat(3) { delay(30_000); loadWork() }
+        }
+    }
+
+    private inline fun ea(block: () -> Unit): Boolean = try {
+        block()
+        true
+    } catch (e: EaUnauthorized) {
+        prefs.edit().remove("token").apply()
+        _linked.value = false
+        _workError.value = "Please link to your EA again"
+        false
+    } catch (e: Exception) {
+        _workError.value = "Offline, showing your last list"
+        false
+    }
 
     fun add(text: String, tab: Tab) {
         val clean = text.trim().replaceFirstChar { it.uppercase() }

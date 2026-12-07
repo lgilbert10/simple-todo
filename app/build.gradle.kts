@@ -11,6 +11,11 @@ val keystoreProps = Properties().apply {
     if (f.exists()) f.inputStream().use { load(it) }
 }
 
+val eaProps = Properties().apply {
+    val f = rootProject.file("ea.properties")
+    if (f.exists()) f.inputStream().use { load(it) }
+}
+
 android {
     namespace = "uk.lauragilbert.todo"
     compileSdk = 35
@@ -19,8 +24,9 @@ android {
         applicationId = "uk.lauragilbert.todo"
         minSdk = 26
         targetSdk = 35
-        versionCode = 9
-        versionName = "1.8"
+        versionCode = 10
+        versionName = "1.9"
+        buildConfigField("String", "EA_URL", "\"${eaProps.getProperty("url", "")}\"")
     }
 
     signingConfigs {
@@ -48,7 +54,10 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     kotlinOptions { jvmTarget = "17" }
-    buildFeatures { compose = true }
+    buildFeatures {
+        compose = true
+        buildConfig = true
+    }
 }
 
 dependencies {

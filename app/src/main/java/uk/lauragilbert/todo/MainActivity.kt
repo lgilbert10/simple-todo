@@ -156,8 +156,13 @@ fun TodoTheme(content: @Composable () -> Unit) {
 fun TodoScreen(vm: TodoViewModel = viewModel()) {
     val items by vm.items.collectAsStateWithLifecycle()
     val stats by vm.stats.collectAsStateWithLifecycle()
+    val work by vm.work.collectAsStateWithLifecycle()
+    val linked by vm.linked.collectAsStateWithLifecycle()
+    val workError by vm.workError.collectAsStateWithLifecycle()
+    val linking by vm.linking.collectAsStateWithLifecycle()
     LifecycleResumeEffect(Unit) {
         vm.refreshDay()
+        vm.refreshWork()
         onPauseOrDispose { }
     }
     var input by rememberSaveable { mutableStateOf("") }
@@ -165,6 +170,7 @@ fun TodoScreen(vm: TodoViewModel = viewModel()) {
     val scope = rememberCoroutineScope()
     var tab by rememberSaveable { mutableStateOf(Tab.TODAY) }
     val shown = items.filter { it.tab == tab && it.visibleOn(stats.day) }
+    val shownCount = if (tab == Tab.WORK) work.size else shown.size
     val listState = rememberLazyListState()
     val haptic = LocalHapticFeedback.current
     val reorderState = rememberReorderableLazyListState(listState) { from, to ->
@@ -178,15 +184,25 @@ fun TodoScreen(vm: TodoViewModel = viewModel()) {
     LaunchedEffect(dropTarget) { if (dropTarget != null) haptic.performHapticFeedback(HapticFeedbackType.LongPress) }
 
     fun targetAt(pos: Offset): Tab? {
-        val bottom = tabBounds.values.maxOfOrNull { it.bottom } ?: return null
+        val targets = tabBounds.filterKeys { it != Tab.WORK }
+        val bottom = targets.values.maxOfOrNull { it.bottom } ?: return null
         if (pos.y > bottom + dropSlop) return null
-        val nearest = tabBounds.minByOrNull { abs(it.value.center.x - pos.x) }?.key
+        val nearest = targets.minByOrNull { abs(it.value.center.x - pos.x) }?.key
         return nearest?.takeIf { it != tab }
     }
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
 
     fun add(text: String) {
+        if (tab == Tab.WORK) {
+            vm.sendNote(text) { ok ->
+                scope.launch {
+                    snackbar.currentSnackbarData?.dismiss()
+                    snackbar.showSnackbar(if (ok) "Sent to your EA, it'll file it in a minute" else "Couldn't reach your EA")
+                }
+            }
+            return
+        }
         vm.add(text, tab)
         scope.launch { listState.animateScrollToItem(maxOf(0, vm.items.value.count { it.tab == tab && it.visibleOn(stats.day) } - 1)) }
     }
@@ -200,7 +216,7 @@ fun TodoScreen(vm: TodoViewModel = viewModel()) {
     fun listen() {
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
             .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            .putExtra(RecognizerIntent.EXTRA_PROMPT, "Say an item")
+            .putExtra(RecognizerIntent.EXTRA_PROMPT, if (tab == Tab.WORK) "Tell your EA about a client" else "Say an item")
         try {
             speech.launch(intent)
         } catch (e: ActivityNotFoundException) {
@@ -212,8 +228,9 @@ fun TodoScreen(vm: TodoViewModel = viewModel()) {
         containerColor = MaterialTheme.colorScheme.surface,
         snackbarHost = { SnackbarHost(snackbar) },
         bottomBar = {
-            InputBar(
+            if (tab != Tab.WORK || linked) InputBar(
                 value = input,
+                placeholder = if (tab == Tab.WORK) "Note for your EA" else "Add an item",
                 onValueChange = { input = it },
                 onSubmit = {
                     if (input.isNotBlank()) { add(input); input = "" }
@@ -240,7 +257,7 @@ fun TodoScreen(vm: TodoViewModel = viewModel()) {
                         color = MaterialTheme.colorScheme.onSurface,
                     )
                     Text(
-                        if (shown.isEmpty()) "Nothing left" else "${shown.size} ${if (shown.size == 1) "item" else "items"}",
+                        if (shownCount == 0) "Nothing left" else "$shownCount ${if (shownCount == 1) "item" else "items"}",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -256,26 +273,61 @@ fun TodoScreen(vm: TodoViewModel = viewModel()) {
                 Tab.entries.forEach { t ->
                     TabPill(
                         label = t.label,
-                        count = items.count { it.tab == t && it.visibleOn(stats.day) },
+                        count = if (t == Tab.WORK) work.size else items.count { it.tab == t && it.visibleOn(stats.day) },
                         selected = tab == t,
-                        dropColor = dragColor?.takeIf { t != tab },
+                        dropColor = dragColor?.takeIf { t != tab && t != Tab.WORK },
                         hovered = dropTarget == t,
                         modifier = Modifier.onGloballyPositioned { tabBounds[t] = it.boundsInWindow() },
                     ) {
                         if (tab != t) {
                             tab = t
+                            if (t == Tab.WORK) vm.refreshWork()
                             scope.launch { listState.scrollToItem(0) }
                         }
                     }
                 }
             }
-            if (shown.isEmpty()) {
+            if (tab == Tab.WORK && !linked) {
+                LinkPane(workError, linking, vm::link)
+            } else if (tab == Tab.WORK) {
+                if (workError.isNotBlank()) Text(
+                    workError,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(start = 24.dp, top = 4.dp),
+                )
+                if (work.isEmpty()) {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Text(
+                            "No client actions open",
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                        )
+                    }
+                } else LazyColumn(
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxSize(),
+                ) {
+                    items(work, key = { it.key }) { item ->
+                        WorkRow(item, Modifier.animateItem()) {
+                            val index = vm.doneWork(item)
+                            scope.launch {
+                                snackbar.currentSnackbarData?.dismiss()
+                                val r = snackbar.showSnackbar("Done, ticked off in your EA", actionLabel = "Undo", duration = SnackbarDuration.Short)
+                                if (r == SnackbarResult.ActionPerformed) vm.undoWork(item, index)
+                            }
+                        }
+                    }
+                }
+            } else if (shown.isEmpty()) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Text(
                         when (tab) {
                             Tab.TODAY -> "Type or tap the mic to add something"
                             Tab.DAILY -> if (items.any { it.tab == Tab.DAILY }) "All done for today" else "Nothing repeating yet"
                             Tab.LATER -> "Nothing saved for later"
+                            Tab.WORK -> ""
                         },
                         style = MaterialTheme.typography.bodyLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
@@ -588,7 +640,7 @@ fun TodoRow(
 }
 
 @Composable
-fun InputBar(value: String, onValueChange: (String) -> Unit, onSubmit: () -> Unit, onMic: () -> Unit) {
+fun InputBar(value: String, placeholder: String, onValueChange: (String) -> Unit, onSubmit: () -> Unit, onMic: () -> Unit) {
     Surface(color = MaterialTheme.colorScheme.surface) {
         Row(
             Modifier
@@ -601,7 +653,7 @@ fun InputBar(value: String, onValueChange: (String) -> Unit, onSubmit: () -> Uni
             TextField(
                 value = value,
                 onValueChange = onValueChange,
-                placeholder = { Text("Add an item") },
+                placeholder = { Text(placeholder) },
                 singleLine = true,
                 shape = RoundedCornerShape(28.dp),
                 colors = TextFieldDefaults.colors(
